@@ -3,12 +3,13 @@ import os
 import tempfile
 import subprocess
 import requests
+import imageio_ffmpeg
 
 from flask import Flask, request, jsonify
 
 app = Flask(__name__)
 
-# إعدادات واتساب - هنضيفها لاحقاً في Render Secrets
+# WhatsApp settings
 ACCESS_TOKEN = os.getenv("WHATSAPP_TOKEN", "")
 PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID", "")
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "")
@@ -16,6 +17,9 @@ APP_SECRET = os.getenv("META_APP_SECRET", "")
 
 GRAPH_VERSION = os.getenv("GRAPH_API_VERSION", "v23.0")
 BASE_URL = f"https://graph.facebook.com/{GRAPH_VERSION}"
+
+# FFmpeg executable bundled with imageio-ffmpeg
+FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
 
 def headers():
@@ -25,7 +29,7 @@ def headers():
 def send_text(to, message):
     url = f"{BASE_URL}/{PHONE_NUMBER_ID}/messages"
 
-    requests.post(
+    response = requests.post(
         url,
         headers=headers(),
         json={
@@ -35,11 +39,11 @@ def send_text(to, message):
             "text": {"body": message}
         },
         timeout=30
-    ).raise_for_status()
+    )
+    response.raise_for_status()
 
 
 def download_video(media_id, output_path):
-    # الحصول على رابط تحميل الفيديو من Meta
     response = requests.get(
         f"{BASE_URL}/{media_id}",
         headers=headers(),
@@ -49,7 +53,6 @@ def download_video(media_id, output_path):
 
     media_url = response.json()["url"]
 
-    # تحميل الفيديو
     video = requests.get(
         media_url,
         headers=headers(),
@@ -65,7 +68,6 @@ def download_video(media_id, output_path):
 
 
 def convert_to_sticker(video_path, sticker_path):
-    # نجرب إعدادات مختلفة حتى لا يتجاوز الملف 500KB
     settings = [
         (12, 65),
         (10, 55),
@@ -75,7 +77,7 @@ def convert_to_sticker(video_path, sticker_path):
 
     for fps, quality in settings:
         command = [
-            "ffmpeg", "-y",
+            FFMPEG, "-y",
             "-i", video_path,
             "-t", "10",
             "-vf",
@@ -105,28 +107,28 @@ def convert_to_sticker(video_path, sticker_path):
 
 
 def send_sticker(to, sticker_path):
-    # رفع الستيكر إلى واتساب
-    upload = requests.post(
-        f"{BASE_URL}/{PHONE_NUMBER_ID}/media",
-        headers=headers(),
-        data={
-            "messaging_product": "whatsapp",
-            "type": "image/webp"
-        },
-        files={
-            "file": (
-                "sticker.webp",
-                open(sticker_path, "rb"),
-                "image/webp"
-            )
-        },
-        timeout=90
-    )
-    upload.raise_for_status()
+    url = f"{BASE_URL}/{PHONE_NUMBER_ID}/media"
 
+    with open(sticker_path, "rb") as sticker_file:
+        upload = requests.post(
+            url,
+            headers=headers(),
+            data={
+                "messaging_product": "whatsapp"
+            },
+            files={
+                "file": (
+                    "sticker.webp",
+                    sticker_file,
+                    "image/webp"
+                )
+            },
+            timeout=90
+        )
+
+    upload.raise_for_status()
     media_id = upload.json()["id"]
 
-    # إرسال الستيكر للمستخدم
     result = requests.post(
         f"{BASE_URL}/{PHONE_NUMBER_ID}/messages",
         headers=headers(),
@@ -138,6 +140,7 @@ def send_sticker(to, sticker_path):
         },
         timeout=30
     )
+
     result.raise_for_status()
 
 
@@ -183,17 +186,19 @@ def receive_message():
                 for message in value.get("messages", []):
                     sender = message.get("from")
 
+                    if not sender:
+                        continue
+
                     if message.get("type") != "video":
-                        if sender:
-                            send_text(
-                                sender,
-                                "ابعتلي فيديو عشان أحوله لستيكر متحرك 🎬"
-                            )
+                        send_text(
+                            sender,
+                            "ابعتلي فيديو عشان أحوله لستيكر متحرك 🎬"
+                        )
                         continue
 
                     media_id = message.get("video", {}).get("id")
 
-                    if sender and media_id:
+                    if media_id:
                         try:
                             process_video(sender, media_id)
                         except Exception as error:
@@ -211,4 +216,7 @@ def receive_message():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", 5000))
+    )
